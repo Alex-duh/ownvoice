@@ -26,8 +26,8 @@ deletion shifted the hypothesis, so every syllable after it compared against the
 wrong reference position, failed the segment-equality guard, and dropped
 silently out of the denominator:
 
-    我要買東西 -> 我要賣東西     STER 0.222   correct
-    我要買東西 -> 我就要買東西   STER 0.000   WRONG, the tone error vanished
+    我要買東西 -> 我要賣東西     STER 0.200   correct
+    我要買東西 -> 我就要賣東西   STER 0.000   WRONG, the tone error vanished
 
 That made STER under-report tone errors, and under-report *more* on worse
 transcripts (which contain more length mismatches) — biasing any
@@ -37,14 +37,33 @@ It now aligns with edit distance on the SEGMENTS before comparing tones, so
 tone differences cannot perturb the alignment and every segmentally-correct
 syllable is counted wherever it lands. See ``_align_indices`` and ``_ster``.
 
+STER SAME-CHARACTER FALSE ERRORS — fixed 2026-11-26
+---------------------------------------------------
+Tones come from pypinyin's dictionary, not from audio, and pypinyin gives some
+characters a tone that depends on their neighbours. The big one is 一 (yi1 /
+yi2 / yi4 by the next syllable). When a transcript has 一 right but its
+neighbour wrong, the same correct character got a different dictionary tone
+and STER counted a tone error that never happened:
+
+    一起去 -> 一些去    一 is yi4 in the reference, yi1 in the hypothesis
+
+On the 2026-10-20 MDSC run this was 4 of 144 OwnVoice tone errors (3%) and 3
+of 154 stock Whisper ones (2%): patients' STER 0.121 -> 0.117 (stock) and
+0.089 -> 0.084 (OwnVoice), recomputed with summarize_mdsc.py --rescore. (An
+early estimate of 21% / 10% skipped the scoring normalisation and was wrong.)
+A tone error now requires the aligned characters to differ: the same character
+cannot be a wrong word. TER and the syllable error rate are unchanged.
+
 CER was never affected: jiwer aligns properly.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, asdict
 
 import jiwer
+import zhconv
 from pypinyin import Style, lazy_pinyin
 
 # Neutral tone in pypinyin's TONE3 style is rendered without a digit; map to 5
@@ -53,13 +72,30 @@ _NEUTRAL = "5"
 
 
 def _syllables(text: str) -> list[str]:
-    """Chinese text -> pinyin syllables with explicit tone digits (e.g. ma1)."""
+    """Chinese text -> pinyin syllables with explicit tone digits (e.g. ma1).
+
+    pypinyin's phrase dictionary is keyed on Simplified characters, so the project's
+    Traditional transcripts fell back to single-character defaults for heteronyms:
+    空調 kong1 diao4, 音樂 yin1 le4, 睡覺 shui4 jue2. Converting first gives the
+    readings the speaker meant (tiao2, yue4, jiao4). Conversion is character-for-
+    character, so the syllables still line up with _han_chars(text).
+    """
     out = []
-    for syl in lazy_pinyin(text, style=Style.TONE3, errors="ignore"):
+    for syl in lazy_pinyin(zhconv.convert(text, "zh-cn"), style=Style.TONE3, errors="ignore"):
         if not syl:
             continue
         out.append(syl if syl[-1].isdigit() else syl + _NEUTRAL)
     return out
+
+
+# CJK Unified Ideographs, Extension A, and Compatibility Ideographs: the
+# characters pypinyin turns into one syllable each.
+_HAN = re.compile(r"[㐀-䶿一-鿿豈-﫿]")
+
+
+def _han_chars(text: str) -> list[str]:
+    """The Chinese characters of `text`, in order; one per syllable from _syllables."""
+    return _HAN.findall(text)
 
 
 def _split_tone(syl: str) -> tuple[str, str]:
@@ -140,27 +176,69 @@ def _align_indices(ref: list, hyp: list) -> list[tuple[int | None, int | None, s
     return out
 
 
-def _ster(ref_syl: list[str], hyp_syl: list[str]) -> tuple[int, int]:
-    """Return (wrong_tone, matched) over ALIGNED, segmentally-correct syllables.
+def _tone_pairs(
+    ref_syl: list[str],
+    hyp_syl: list[str],
+    ref_chars: list[str] | None = None,
+    hyp_chars: list[str] | None = None,
+) -> list[tuple[str, str]]:
+    """Return (ref tone, hyp tone) for each ALIGNED, segmentally-correct syllable.
 
     Alignment runs on the SEGMENTS (initial+final) rather than whole syllables,
     so a tone difference cannot perturb the alignment itself — mai3 and mai4
     align as the same segment "mai", and only then are their tones compared.
     That is exactly the population STER is defined over.
+
+    With the characters behind each syllable, a tone difference on the SAME
+    character is not an error: it is pypinyin reading one character differently
+    in two contexts (see the module docstring). The characters are used only
+    when they line up one-to-one with the syllables; otherwise every tone
+    difference counts, as before.
     """
     ref_pairs = [_split_tone(s) for s in ref_syl]
     hyp_pairs = [_split_tone(s) for s in hyp_syl]
     ref_segs = [p[0] for p in ref_pairs]
     hyp_segs = [p[0] for p in hyp_pairs]
+    use_chars = (
+        ref_chars is not None
+        and hyp_chars is not None
+        and len(ref_chars) == len(ref_syl)
+        and len(hyp_chars) == len(hyp_syl)
+    )
 
-    matched = wrong = 0
+    pairs = []
     for i, j, op in _align_indices(ref_segs, hyp_segs):
         if op != "match" or i is None or j is None:
             continue
-        matched += 1
-        if ref_pairs[i][1] != hyp_pairs[j][1]:
-            wrong += 1
-    return wrong, matched
+        rt, ht = ref_pairs[i][1], hyp_pairs[j][1]
+        if use_chars and ref_chars[i] == hyp_chars[j]:
+            ht = rt  # same character read two ways: not an error
+        pairs.append((rt, ht))
+    return pairs
+
+
+def _ster(
+    ref_syl: list[str],
+    hyp_syl: list[str],
+    ref_chars: list[str] | None = None,
+    hyp_chars: list[str] | None = None,
+) -> tuple[int, int]:
+    """Return (wrong_tone, matched) over the population _tone_pairs defines."""
+    pairs = _tone_pairs(ref_syl, hyp_syl, ref_chars, hyp_chars)
+    return sum(r != h for r, h in pairs), len(pairs)
+
+
+def tone_confusion(pairs: list[tuple[str, str]]) -> dict[tuple[str, str], int]:
+    """Count (intended tone, recognised tone) over STER's population for many pairs.
+
+    Rows are what the speaker meant (from the reference), so per-tone error rates and
+    which tone each one drifts to (e.g. tone 3 heard as 2) can be read per speaker.
+    """
+    counts: dict[tuple[str, str], int] = {}
+    for ref, hyp in pairs:
+        for k in _tone_pairs(_syllables(ref), _syllables(hyp), _han_chars(ref), _han_chars(hyp)):
+            counts[k] = counts.get(k, 0) + 1
+    return counts
 
 
 @dataclass
@@ -206,7 +284,9 @@ def score(reference: str, hypothesis: str) -> Scores:
     ter = _rate(*_levenshtein_ops(ref_tones, hyp_tones))
 
     # STER over ALIGNED segmentally-correct syllables (see _ster).
-    wrong_tone, matched = _ster(ref_syl, hyp_syl)
+    wrong_tone, matched = _ster(
+        ref_syl, hyp_syl, _han_chars(reference), _han_chars(hypothesis)
+    )
     ster = wrong_tone / matched if matched else 0.0
 
     return Scores(
@@ -249,7 +329,7 @@ def score_corpus(pairs: list[tuple[str, str]]) -> Scores:
         )
         t_sub, t_del, t_ins, t_len = t_sub + a, t_del + b, t_ins + c, t_len + n
 
-        w, m_ = _ster(ref_syl, hyp_syl)
+        w, m_ = _ster(ref_syl, hyp_syl, _han_chars(ref), _han_chars(hyp))
         wrong_tone += w
         matched += m_
 

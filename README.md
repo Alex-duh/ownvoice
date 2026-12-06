@@ -80,8 +80,9 @@ pre-registered in [`src/eval_mdsc.py`](src/eval_mdsc.py) before any result exist
 CER above 1 means stock Whisper output more wrong characters than the sentence had
 (it often hallucinates English or extra words).
 
-**25% fewer character errors on real dysarthric speech** (paired Wilcoxon p ≈ 1e-15).
-OwnVoice was better for 20 of 21 speakers and slightly worse for one (DM0017, mild).
+**25% fewer character errors on real dysarthric speech.** OwnVoice was better for 20 of
+21 speakers and slightly worse for one (DM0017, mild); paired Wilcoxon across the 21
+speakers, p ≈ 2e-6.
 
 Caveats that go with this number every time:
 
@@ -89,8 +90,8 @@ Caveats that go with this number every time:
   (plausibly adaptation to Taiwanese-Mandarin text and fewer stock hallucinations).
 - **Absolute error is still high:** 57% overall, 94% for severe speakers. Severe speech
   is not yet usable as captions.
-- Tone error (STER) also fell, 0.121 → 0.089 overall, but this is exploratory and was
-  not tested for significance. Severe: 0.166 → 0.141.
+- Tone error (STER) also fell, 0.117 → 0.084 overall, but this is exploratory and was
+  not tested for significance. Severe: 0.153 → 0.132.
 - The material is short smart-home commands, and the causes (CP, Wilson's) differ from
   the stroke, Parkinson's and oral-cancer population we target.
 
@@ -303,6 +304,15 @@ authorisation.
 
 ## Licence
 
-Code is [MIT](LICENSE). Datasets and derived model weights carry their own
-terms — several are non-commercial, and anything trained on them inherits that.
-See the note in [`LICENSE`](LICENSE).
+Code is released under the [PolyForm Noncommercial License 1.0.0](LICENSE): free to use,
+study, change and share for any non-commercial purpose, including research, education,
+personal use, and use by charities, schools, hospitals and public institutions. Commercial
+use needs permission from the copyright holders. Versions published before this change
+remain under MIT.
+
+Contributions are welcome. By opening a pull request you agree that your contribution is
+licensed under the same terms, and that the copyright holders may also license it under
+other terms.
+
+Datasets and derived model weights carry their own terms. Several are non-commercial, and
+anything trained on them inherits that. See the note in [`LICENSE`](LICENSE).
